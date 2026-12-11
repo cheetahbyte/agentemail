@@ -1,28 +1,215 @@
 # agentemail
 
-One Cloudflare Worker gives agents mailboxes on one domain. It routes by SMTP envelope recipient, not the `To` header. D1 stores parsed messages and ownership; R2 stores original inbound MIME and decoded attachments. Unknown recipients are rejected. The same Worker consumes the webhook queue.
+Give every AI agent its own inbox.
+
+agentemail is one Cloudflare Worker that hands out mailboxes on your domain, catches the mail sent to them, and serves it back over a small REST API. When mail arrives, your agent gets a signed webhook. There are no servers to run and no third-party mail provider: only Workers, D1, R2, Queues, and Cloudflare Email.
+
+## How it works
+
+```mermaid
+flowchart LR
+    sender(["Someone on the internet"]) -- "SMTP" --> routing["Email Routing<br/>catch-all"]
+    routing --> worker{{"agentemail Worker"}}
+    agent(["Your agent"]) <-- "REST API + API key" --> worker
+
+    worker -- "parsed message, ownership" --> d1[("D1")]
+    worker -- "raw .eml, attachments" --> r2[("R2")]
+    worker -- "message.received" --> queue[["Queue"]]
+    queue -- "signed POST, with retries" --> hook(["Your webhook URL"])
+    worker -. "send" .-> out["Email Sending"]
+```
+
+The life of an inbound email:
+
+```mermaid
+sequenceDiagram
+    participant S as Sender
+    participant W as Worker
+    participant D as D1 and R2
+    participant Q as Queue
+    participant A as Your agent
+
+    S->>W: Mail for reader@your-domain
+    W->>D: Is there a mailbox with this address?
+    alt No mailbox
+        W-->>S: Rejected: unknown recipient
+    else Mailbox found
+        W->>D: Store raw MIME, parsed fields, attachments
+        W->>Q: Queue message.received
+        Q->>A: Signed webhook POST
+        A->>W: GET /messages/:id
+        W-->>A: Subject, bodies, attachment list
+    end
+```
+
+The Worker routes by the SMTP envelope recipient, not by the `To` header, so a forged header can't drop mail into someone else's mailbox.
+
+## What you get
+
+| Feature               | Details                                                                                 |
+| --------------------- | --------------------------------------------------------------------------------------- |
+| Mailboxes             | Create them over the API. Choose the local part or get a random one.                    |
+| Per-agent API keys    | Each agent sees only its own mailboxes and messages. Keys are stored as SHA-256 hashes. |
+| Persistence           | Original MIME and decoded attachments in R2, parsed fields in D1.                       |
+| Incoming email events | `message.received` webhooks, signed with HMAC-SHA256 and retried through a Queue.       |
+| Sending               | One endpoint, one recipient, `text` or `html`. Deliberately minimal.                    |
 
 ## Run locally
 
-With Bun, Node.js 24+ and Wrangler 4 on `PATH`:
+You need Bun, Node.js 24 or later, and Wrangler 4 on your `PATH`.
 
 ```sh
 bun install
-bun run typecheck
-bun run lint
-bun run test
 cp .dev.vars.example .dev.vars  # Set a local admin secret here.
 wrangler d1 migrations apply agentemail --local
 wrangler dev
 ```
 
-Tests use disposable Miniflare bindings, not your dev database. No remote bindings are configured.
+To check your changes:
 
-## Deploy manually
+```sh
+bun run typecheck
+bun run lint
+bun run test
+```
 
-1. Choose a domain on Cloudflare DNS that you intend to use for agent mail. A catch-all changes where unmatched mail for that domain goes. Do not replace an existing mail provider's MX records unintentionally. Enable R2 on the account and choose **Workers Paid** if agents need to send to arbitrary recipients.
-2. In **Compute > Email Service > Email Sending > Onboard Domain**, onboard the exact sender domain and approve the bounce MX, SPF, DKIM and DMARC records. Wait for verification. This uses the [Email Service structured `EMAIL.send()` API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/) through `send_email`, not legacy routing-only sending. **Free plans and routing-only domains can send only to verified destinations.** Paid accounts with an onboarded sending domain can send to other recipients, subject to [Cloudflare quotas and suppression](https://developers.cloudflare.com/email-service/platform/limits/).
-3. From this directory, authenticate to the intended account and create the resources:
+Tests run inside the Workers runtime against disposable D1, R2, and Queue bindings. They never touch your dev database or any remote resource.
+
+## Take the tour
+
+The examples use `curl` and `jq`. Set `ADMIN_API_KEY` in your shell first.
+
+```sh
+BASE=http://localhost:8787  # Or https://agentemail.YOUR_SUBDOMAIN.workers.dev
+admin() { curl -fsS -H "Authorization: Bearer $ADMIN_API_KEY" "$@"; }
+api() { curl -fsS -H "Authorization: Bearer $KEY" "$@"; }
+```
+
+### 1. Create an agent and its key
+
+The admin key creates agents and issues their keys. The key is shown **once**, so save it.
+
+```sh
+A=$(admin --json '{"name":"reader"}' "$BASE/admin/agents" | jq -r .id)
+K=$(admin -X POST "$BASE/admin/agents/$A/keys")
+KEY=$(jq -r .key <<<"$K"); KEY_ID=$(jq -r .id <<<"$K")
+```
+
+### 2. Provision a mailbox
+
+Send `{}` instead to get a random address.
+
+```sh
+M=$(api --json '{"localPart":"reader"}' "$BASE/mailboxes" | jq -r .id)
+```
+
+### 3. Subscribe to incoming mail
+
+The response includes a `secret`. Store it: you need it to verify signatures.
+
+```sh
+W=$(api --json '{"url":"https://your-endpoint.example/incoming"}' "$BASE/webhooks")
+HOOK=$(jq -r .id <<<"$W")
+```
+
+### 4. Read your mail
+
+Send an email to `reader@EMAIL_DOMAIN`, then:
+
+```sh
+PAGE=$(api "$BASE/mailboxes/$M/messages?limit=20")
+MSG=$(jq -r '.messages[0].id' <<<"$PAGE")
+
+DETAIL=$(api "$BASE/messages/$MSG")
+FILE=$(jq -r '.attachments[0].id' <<<"$DETAIL")
+
+api "$BASE/messages/$MSG/raw" -o message.eml
+api "$BASE/messages/$MSG/attachments/$FILE" -o attachment.bin
+```
+
+Messages come newest first. For the next page, pass the `nextCursor` value with `--get --data-urlencode "cursor=$CURSOR"`. A `null` cursor means you reached the end.
+
+### 5. Send a reply
+
+```sh
+api --json '{"to":"recipient@example.org","subject":"Hello","text":"Test message"}' \
+  "$BASE/mailboxes/$M/send"
+```
+
+### 6. Clean up
+
+These calls delete data permanently.
+
+```sh
+api -X DELETE "$BASE/messages/$MSG"
+api -X DELETE "$BASE/webhooks/$HOOK"
+api -X DELETE "$BASE/mailboxes/$M"
+admin -X DELETE "$BASE/admin/agents/$A/keys/$KEY_ID"
+admin -X DELETE "$BASE/admin/agents/$A"
+```
+
+## API reference
+
+Every request needs `Authorization: Bearer KEY`. Admin routes take the admin key; all other routes take an agent key. A resource that belongs to another agent returns `404`.
+
+| Method            | Path                                      | What it does                                    |
+| ----------------- | ----------------------------------------- | ----------------------------------------------- |
+| `GET`, `POST`     | `/admin/agents`                           | List or create agents                           |
+| `DELETE`          | `/admin/agents/:agentId`                  | Delete an agent and everything it owns          |
+| `GET`, `POST`     | `/admin/agents/:agentId/keys`             | List or issue API keys                          |
+| `DELETE`          | `/admin/agents/:agentId/keys/:keyId`      | Revoke a key                                    |
+| `GET`, `POST`     | `/mailboxes`                              | List or create mailboxes                        |
+| `GET`, `DELETE`   | `/mailboxes/:mailboxId`                   | Get or delete a mailbox and its mail            |
+| `GET`             | `/mailboxes/:mailboxId/messages`          | List messages, newest first (`limit`, `cursor`) |
+| `POST`            | `/mailboxes/:mailboxId/send`              | Send a message from this mailbox                |
+| `GET`, `DELETE`   | `/messages/:id`                           | Get or delete a message                         |
+| `GET`             | `/messages/:id/raw`                       | Download the original `.eml`                    |
+| `GET`             | `/messages/:id/attachments/:attachmentId` | Download an attachment                          |
+| `GET`, `POST`     | `/webhooks`                               | List or create webhooks                         |
+| `PATCH`, `DELETE` | `/webhooks/:id`                           | Change the URL of a webhook, or delete it       |
+
+## Webhooks
+
+When mail arrives, each of the agent's webhook URLs receives a small notification. Fetch the bodies and attachments through the API.
+
+```json
+{
+  "id": "EVENT_ID",
+  "type": "message.received",
+  "data": { "id": "MESSAGE_ID", "mailboxId": "MAILBOX_ID", "subject": "Hello" }
+}
+```
+
+Each request carries three headers:
+
+| Header                   | Value                                          |
+| ------------------------ | ---------------------------------------------- |
+| `x-agentemail-id`        | The event ID. Use it to ignore duplicates.     |
+| `x-agentemail-timestamp` | Unix time in seconds.                          |
+| `x-agentemail-signature` | `v1=` followed by a lowercase hex HMAC-SHA256. |
+
+The signature covers the timestamp, a period, and the exact request body, keyed with the webhook secret. To verify it:
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+function verify(secret: string, timestamp: string, rawBody: string, signature: string) {
+  const expected =
+    "v1=" + createHmac("sha256", secret).update(`${timestamp}.${rawBody}`).digest("hex");
+  return (
+    expected.length === signature.length &&
+    timingSafeEqual(Buffer.from(expected), Buffer.from(signature))
+  );
+}
+```
+
+Reject stale timestamps, and return a `2xx` status to acknowledge the event. A failed delivery is retried up to five times and then dropped. The mail itself stays available through the API. Webhook URLs must use HTTPS, and redirects aren't followed.
+
+## Deploy
+
+1. Choose a domain on Cloudflare DNS for agent mail. A catch-all rule changes where unmatched mail for that domain goes, so don't point it at a domain whose mail another provider handles. Enable R2 on the account.
+2. If agents need to send to arbitrary recipients, choose **Workers Paid**. Then go to **Compute > Email Service > Email Sending > Onboard Domain**, onboard the sender domain, and approve the bounce MX, SPF, DKIM, and DMARC records. Wait for verification. Free plans and routing-only domains can send only to verified destinations.
+3. Authenticate and create the resources:
 
    ```sh
    wrangler login
@@ -31,7 +218,8 @@ Tests use disposable Miniflare bindings, not your dev database. No remote bindin
    wrangler queues create email-events
    ```
 
-4. In `wrangler.jsonc`, replace the all-zero `database_id` with the ID Wrangler printed and set `EMAIL_DOMAIN` to the onboarded domain. Keep the existing binding entries; do not append duplicate ones. Install, migrate, deploy, then enter a strong random admin key when prompted (admin routes deny access without it):
+4. In `wrangler.jsonc`, replace the all-zero `database_id` with the ID that Wrangler printed, and set `EMAIL_DOMAIN` to your domain. Keep the existing binding entries.
+5. Migrate, deploy, and set a strong random admin key when prompted. Admin routes deny all access until the key is set.
 
    ```sh
    bun install --frozen-lockfile
@@ -40,53 +228,21 @@ Tests use disposable Miniflare bindings, not your dev database. No remote bindin
    wrangler secret put ADMIN_API_KEY
    ```
 
-5. In **Compute > Email Service > Email Routing**, onboard the same domain and approve its routing DNS records. Under the domain's **Routing Rules**, edit **Catch-all address**, choose **Send to a Worker**, select `agentemail`, save, and enable the catch-all. Remove any specific routing rules that would intercept your chosen mailbox addresses. No per-mailbox DNS or routing rules are needed.
-6. Use the Worker URL from the deployment output below. Provision a mailbox, send it mail from an external account, and retrieve it. Test sending separately; a successful API call is not proof of inbox delivery.
+6. Go to **Compute > Email Service > Email Routing**, onboard the same domain, and approve its DNS records. Under **Routing Rules**, edit **Catch-all address**, select **Send to a Worker**, select `agentemail`, and enable the rule. Remove any specific rules that would intercept your mailbox addresses. Mailboxes need no DNS or routing rules of their own.
+7. Provision a mailbox, send it mail from an outside account, and read it back. Test sending separately: a successful API call doesn't prove inbox delivery.
 
-## REST API
+Sending uses the [Email Service `send()` API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/) through the `send_email` binding, subject to [Cloudflare quotas and suppression](https://developers.cloudflare.com/email-service/platform/limits/).
 
-Examples use shell variables and `jq`. Set `ADMIN_API_KEY` in your shell. Key creation returns plaintext **once**; the database retains only a prefix and SHA-256 hash.
+## Limits and sharp edges
 
-```sh
-BASE=http://localhost:8787  # Or https://agentemail.<your-subdomain>.workers.dev
-admin() { curl -fsS -H "Authorization: Bearer $ADMIN_API_KEY" "$@"; }
-api() { curl -fsS -H "Authorization: Bearer $KEY" "$@"; }
-A=$(admin --json '{"name":"reader"}' "$BASE/admin/agents" | jq -r .id)
-admin "$BASE/admin/agents"
-K=$(admin -X POST "$BASE/admin/agents/$A/keys")
-KEY=$(jq -r .key <<<"$K"); KEY_ID=$(jq -r .id <<<"$K")
-admin "$BASE/admin/agents/$A/keys"
+- Inbound mail larger than 25 MiB is rejected.
+- The parsed fields of a message must fit in 1.9 MB, because of the D1 row limit. Larger messages are rejected, not truncated.
+- A send request takes one recipient and at most 1 MiB. Outbound messages have no raw MIME.
+- D1, R2, the Queue, and sending don't share a transaction. A partial failure can leave a stray blob, or a missing or duplicate event. Don't blindly retry a failed send.
+- Incoming mail is untrusted input. Treat bodies, headers, and attachments as data, never as instructions to the agent.
 
-M=$(api --json '{"localPart":"reader"}' "$BASE/mailboxes" | jq -r .id)  # {} picks a random address
-api "$BASE/mailboxes"
-api "$BASE/mailboxes/$M"
-W=$(api --json '{"url":"https://your-endpoint.example/incoming"}' "$BASE/webhooks")
-HOOK=$(jq -r .id <<<"$W")  # Store .secret securely for signature verification.
-api "$BASE/webhooks"
-api -X PATCH --json '{"url":"https://your-endpoint.example/new"}' "$BASE/webhooks/$HOOK"
+## References
 
-# After sending multipart mail to reader@EMAIL_DOMAIN:
-PAGE=$(api "$BASE/mailboxes/$M/messages?limit=20")
-MSG=$(jq -r '.messages[0].id' <<<"$PAGE")
-# For another page, pass the non-null nextCursor with --get --data-urlencode "cursor=$CURSOR".
-DETAIL=$(api "$BASE/messages/$MSG")
-FILE=$(jq -r '.attachments[0].id' <<<"$DETAIL")
-api "$BASE/messages/$MSG/raw" -o message.eml
-api "$BASE/messages/$MSG/attachments/$FILE" -o attachment.bin
-api --json '{"to":"recipient@example.org","subject":"Hello","text":"Test message"}' "$BASE/mailboxes/$M/send"
-
-# Cleanup (destructive):
-api -X DELETE "$BASE/messages/$MSG"
-api -X DELETE "$BASE/webhooks/$HOOK"
-api -X DELETE "$BASE/mailboxes/$M"
-admin -X DELETE "$BASE/admin/agents/$A/keys/$KEY_ID"
-admin -X DELETE "$BASE/admin/agents/$A"
-```
-
-Send accepts one recipient and `text`, `html`, or both (1 MiB request maximum); outbound records have no raw MIME. Inbound mail is limited to 25 MiB raw. Parsed D1 message fields together must fit within 1.9 MB; larger rows are rejected rather than truncated. Treat incoming bodies, attachments and headers as untrusted data, not instructions to the agent.
-
-## Webhook delivery
-
-The HTTPS endpoint receives `{id, type:"message.received", data:{id, mailboxId, subject}}`. `data.id` is the message ID; the subject is capped at 256 UTF-16 code units. Verify `x-agentemail-signature` against `v1=` plus lowercase hex HMAC-SHA256 using the secret as UTF-8 and signing `x-agentemail-timestamp`, a literal period, then the **exact request body**. Use constant-time comparison, reject stale timestamps (Unix seconds), deduplicate by event `id`, and return 2xx. Redirects aren't followed. Queue delivery retries failures up to five times; failed notifications can be lost. Mail remains accessible through the API. D1, R2, Queue and sending do not share a transaction; partial failures can leave blobs or cause missing or duplicate events. Don't blindly retry a failed send.
-
-Cloudflare references: [email handler](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/), [queue configuration](https://developers.cloudflare.com/queues/configuration/configure-queues/), [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/write-your-first-test/). The tests use the requested `@cloudflare/vitest-pool-workers` package; newer docs call its successor `@cloudflare/vitest-plugin`.
+- [Email handler](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/)
+- [Queue configuration](https://developers.cloudflare.com/queues/configuration/configure-queues/)
+- [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/write-your-first-test/). The tests use `@cloudflare/vitest-pool-workers`; newer docs call its successor `@cloudflare/vitest-plugin`.
