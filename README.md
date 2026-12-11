@@ -82,17 +82,30 @@ Each webhook URL receives a small notification. Fetch bodies and attachments thr
 {
   "id": "EVENT_ID",
   "type": "message.received",
-  "data": { "id": "MESSAGE_ID", "mailboxId": "MAILBOX_ID", "subject": "Hello" }
+  "data": {
+    "id": "MESSAGE_ID",
+    "mailboxId": "MAILBOX_ID",
+    "from": "alice@example.org",
+    "to": ["reader@example.com"],
+    "cc": [],
+    "subject": "Hello"
+  }
 }
 ```
 
 To verify a request, compute the hex HMAC-SHA256 of `TIMESTAMP.BODY` with the webhook secret. `TIMESTAMP` is the `x-agentemail-timestamp` header and `BODY` is the exact request body. Compare `v1=` plus the result with `x-agentemail-signature`.
 
-Return a `2xx` status to acknowledge. A failed delivery is retried up to five times, so deduplicate by event `id`. Webhook URLs must use HTTPS.
+Return a `2xx` status to acknowledge. A failed delivery is retried up to five times, so deduplicate by event `id`. After that the event is dropped, but the mail stays stored. To catch up on missed events, list the messages of the mailbox. Webhook URLs must use HTTPS.
+
+## Sender authentication
+
+Anyone who knows an address can send mail to it, and the `from` value is whatever the sender claims. agentemail doesn't reject unauthenticated mail.
+
+Cloudflare checks SPF, DKIM, and DMARC before the Worker runs and prepends an `Authentication-Results` header. `GET /messages/:id` returns all headers in their original order. Trust only the first `authentication-results` entry, and only if its value starts with `mx.cloudflare.net`. Later entries can be forged by the sender.
 
 ## Deploy
 
-1. Choose a domain on Cloudflare DNS for agent mail, and enable R2. A catch-all rule takes over all unmatched mail for the domain, so don't use a domain that another mail provider handles.
+1. Choose a domain on Cloudflare DNS for agent mail, and enable R2. The domain must be an apex domain such as `example.com`, because Email Routing supports catch-all rules only there, not on subdomains. The catch-all rule takes over all unmatched mail for the domain, so don't use a domain that another mail provider handles.
 2. Create the resources:
 
    ```sh

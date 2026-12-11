@@ -13,7 +13,7 @@ export default defineConfig({
       }),
     ],
     env: {
-      EMAIL_DOMAIN: bindings.text("mail.example.com"),
+      EMAIL_DOMAIN: bindings.text("example.com"),
       // Set locally in .dev.vars; upload with `cf deploy --secrets-file`.
       ADMIN_API_KEY: bindings.secret(),
       DB: bindings.d1({
