@@ -53,6 +53,7 @@ export async function email(
     to: addresses(parsed.to),
     cc: addresses(parsed.cc),
     subject: parsed.subject ?? "",
+    headers: parsed.headers.map(({ key, value }) => ({ key, value })),
     messageId: parsed.messageId ?? null,
     date: parsed.date ?? null,
     text: parsed.text ?? null,
@@ -139,7 +140,14 @@ export async function queue(
         .where(and(eq(webhooks.id, delivery.webhookId), eq(webhooks.agentId, delivery.agentId)))
         .get();
       const message = await db
-        .select({ id: messages.id, mailboxId: messages.mailboxId, subject: messages.subject })
+        .select({
+          id: messages.id,
+          mailboxId: messages.mailboxId,
+          from: messages.from,
+          to: messages.to,
+          cc: messages.cc,
+          subject: messages.subject,
+        })
         .from(messages)
         .innerJoin(mailboxes, eq(messages.mailboxId, mailboxes.id))
         .where(
@@ -166,6 +174,9 @@ export async function queue(
         data: {
           id: message.id,
           mailboxId: message.mailboxId,
+          from: message.from,
+          to: message.to.slice(0, 50),
+          cc: message.cc.slice(0, 50),
           subject: message.subject.slice(0, 256),
         },
       });

@@ -25,6 +25,7 @@ export interface StoredMessage {
   to: string[];
   cc: string[];
   subject: string;
+  headers: { key: string; value: string }[];
   messageId: string;
   date: string;
   text: string;
@@ -81,6 +82,8 @@ export async function provision(name = "Agent") {
   return { agent, key, mailbox, token: key.key };
 }
 export const mime = [
+  "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass",
+  "Authentication-Results: forged.example; dmarc=fail",
   "From: Alice <alice@example.org>",
   "To: Header Recipient <header@example.org>",
   "Cc: Copy <copy@example.org>",

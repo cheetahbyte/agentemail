@@ -34,6 +34,14 @@ describe("inbound email", () => {
       messageId: "<inbound-123@example.org>",
       date: "2026-03-10T12:34:56.000Z",
     });
+    // Wire order matters: only the first Authentication-Results field is Cloudflare's.
+    expect(message.headers.filter((header) => header.key === "authentication-results")).toEqual([
+      {
+        key: "authentication-results",
+        value: "mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass",
+      },
+      { key: "authentication-results", value: "forged.example; dmarc=fail" },
+    ]);
     expect(message.text.trim()).toBe("Plain body.");
     expect(message.html.trim()).toBe("<p>HTML body.</p>");
     expect(message.attachments).toEqual([
@@ -150,7 +158,14 @@ describe("webhook queue delivery", () => {
     expect(JSON.parse(body)).toEqual({
       id: jobs[0].eventId,
       type: "message.received",
-      data: { id: jobs[0].messageId, mailboxId: owner.mailbox.id, subject: "Hello ✓" },
+      data: {
+        id: jobs[0].messageId,
+        mailboxId: owner.mailbox.id,
+        from: "alice@example.org",
+        to: ["header@example.org"],
+        cc: ["copy@example.org"],
+        subject: "Hello ✓",
+      },
     });
     const timestamp = post.headers.get("x-agentemail-timestamp");
     expect(Number(timestamp)).toBeGreaterThanOrEqual(Math.floor(Date.now() / 1000) - 5);

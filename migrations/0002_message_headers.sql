@@ -1,0 +1,1 @@
+ALTER TABLE messages ADD COLUMN headers TEXT NOT NULL DEFAULT '[]';

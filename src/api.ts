@@ -343,6 +343,7 @@ app.post("/mailboxes/:mailboxId/send", async (c) => {
     to: [to],
     cc: [],
     subject,
+    headers: [],
     messageId: result.messageId,
     date: new Date().toISOString(),
     text: text ?? null,

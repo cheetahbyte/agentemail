@@ -47,6 +47,11 @@ export const messages = sqliteTable(
     to: text("to", { mode: "json" }).$type<string[]>().notNull(),
     cc: text("cc", { mode: "json" }).$type<string[]>().notNull(),
     subject: text("subject").notNull(),
+    // In wire order, so the first Authentication-Results field is the one Cloudflare added.
+    headers: text("headers", { mode: "json" })
+      .$type<{ key: string; value: string }[]>()
+      .notNull()
+      .default([]),
     messageId: text("message_id"),
     date: text("date"),
     text: text("text"),
