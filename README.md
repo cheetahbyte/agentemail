@@ -28,6 +28,8 @@ cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local
 cf dev
 ```
 
+If you have a `.env` file with a real `D1_DATABASE_ID`, pass that ID to the migration command instead.
+
 To check your changes, run `bun run typecheck`, `bun run lint`, and `bun run test`. Tests use disposable local bindings.
 
 ## Use the API
@@ -115,7 +117,7 @@ Cloudflare checks SPF, DKIM, and DMARC before the Worker runs and prepends an `A
    cf queues create --queue-name email-events
    ```
 
-3. In `cloudflare.config.ts`, replace the placeholder D1 `id` with the ID that `cf d1 create` printed, and set `EMAIL_DOMAIN` to your domain.
+3. Copy `.env.example` to `.env`. Set `D1_DATABASE_ID` to the `uuid` that `cf d1 create` printed, and `EMAIL_DOMAIN` to your domain. Git ignores `.env`, and `cloudflare.config.ts` reads it.
 4. Migrate and deploy. Replace `DATABASE_ID` with the D1 database ID. The deployment uploads the admin key as a Worker secret.
 
    ```sh

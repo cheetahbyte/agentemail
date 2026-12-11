@@ -1,4 +1,8 @@
+import { existsSync } from "node:fs";
 import { bindings, defineConfig, triggers } from "cf/config";
+
+// Deployment values come from the environment or a Git-ignored .env file, not from this file.
+if (existsSync(".env")) process.loadEnvFile(".env");
 
 export default defineConfig({
   worker: {
@@ -13,13 +17,13 @@ export default defineConfig({
       }),
     ],
     env: {
-      EMAIL_DOMAIN: bindings.text("example.com"),
+      EMAIL_DOMAIN: bindings.text(process.env.EMAIL_DOMAIN ?? "example.com"),
       // Set locally in .dev.vars; upload with `cf deploy --secrets-file`.
       ADMIN_API_KEY: bindings.secret(),
       DB: bindings.d1({
         name: "agentemail",
-        // Placeholder. Replace with the ID from `cf d1 create`. cf accepts only v4 UUIDs.
-        id: "00000000-0000-4000-8000-000000000000",
+        // The fallback is a local-only placeholder. cf accepts only v4 UUIDs.
+        id: process.env.D1_DATABASE_ID ?? "00000000-0000-4000-8000-000000000000",
       }),
       BLOBS: bindings.r2({
         name: "agentemail-blobs",
