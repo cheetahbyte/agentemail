@@ -1,0 +1,26 @@
+{
+  "name": "agentemail",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src test vitest.config.ts && oxfmt --check .",
+    "test": "vitest run",
+    "format": "oxfmt --write ."
+  },
+  "dependencies": {
+    "drizzle-orm": "0.45.4",
+    "hono": "5.0.1",
+    "postal-mime": "4.2.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.23.0",
+    "@cloudflare/workers-types": "5.20261209.1",
+    "@types/node": "26.6.12",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  }
+}
